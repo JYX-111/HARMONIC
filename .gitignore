@@ -19,6 +19,8 @@ simulation/barrier/data/
 /dist/
 
 # Downloaded examples and local runs
+/data_example/
+/weights_example/
 /data/
 /weights/
 /outputs/

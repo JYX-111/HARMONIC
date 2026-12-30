@@ -1,4 +1,4 @@
-# Create this environment from the repository root with conda env create -f environment.yml.
+# Conda environment for the HARMONIC model and simulation benchmarks.
 name: harmonic
 channels:
   - conda-forge

@@ -102,14 +102,12 @@ def cmi_cache_path(cfg: dict[str, Any], sample_id: str, sample: dict[str, Any], 
     cache_root = Path(cfg["output"]["out_dir"]) / "_cache" / "cmi"
     key = {
         "version": "cmi_v7_local_receiver_mask",
-        "exclude_target_cell": bool(ccfg.get("exclude_target_cell", True)),
+        "exclude_target_cell": True,
         "instance_masks": [
             (int(off), _array_digest(mask))
             for off, mask in sorted(sample.get("mask_by_slice_offset", {0: sample.get("mask")}).items())
             if mask is not None
-        ]
-        if ccfg.get("exclude_target_cell", True)
-        else [],
+        ],
         "node_slice_offset": _array_digest(sample["node_slice_offset"])
         if sample.get("node_slice_offset") is not None
         else None,
@@ -336,7 +334,6 @@ def _compute_cmi(cfg, sample, image_encoder, global_he_path, device, proj_device
             cluster_max_edge_dist_px=float(ccfg.get("cluster_max_edge_dist_px", 120.0)),
             mpp=float(dcfg.get("mpp", 0.5)),
             local_um=float(ccfg.get("local_um", 250.0)),
-            exclude_target_cell=bool(ccfg.get("exclude_target_cell", True)),
             global_um=float(ccfg.get("global_um", 1000.0)),
             node_patch_um=float(ccfg.get("node_patch_um", ccfg.get("node_um", 80.0))),
             tile_size_px=ccfg.get("tile_size_px"),

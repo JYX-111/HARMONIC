@@ -26,7 +26,6 @@ _DEFAULTS = {
     "histology": {
         "local_um": 250.0,
         "global_um": 1000.0,
-        "exclude_target_cell": True,
         "finetune_encoder": False,
     },
     "node_embedding": {
@@ -148,6 +147,13 @@ def _merge(settings, overrides, prefix=""):
     if not isinstance(overrides, dict):
         raise ValueError(f"Expected a YAML mapping for {prefix.rstrip('.') or 'configuration'}")
     for key, value in overrides.items():
+        # Older configuration files explicitly enabled the mandatory mask.
+        if prefix == "histology." and key == "exclude_target_cell":
+            if value is not True:
+                raise ValueError(
+                    "Local H&E crops always exclude the receiver. Remove histology.exclude_target_cell."
+                )
+            continue
         if key not in settings:
             raise ValueError(f"Unknown configuration option: {prefix}{key}")
         if isinstance(settings[key], dict):
@@ -185,6 +191,6 @@ def load_config(path: str | Path) -> dict:
     cfg["node_embedding"]["enabled"] = True
     cfg["node_embedding"]["precompute_he_embedding_if_frozen"] = not histology["finetune_encoder"]
     cfg["cmi"].update(_IMAGE_ENCODER)
-    for key in ("local_um", "global_um", "exclude_target_cell"):
+    for key in ("local_um", "global_um"):
         cfg["cmi"][key] = histology[key]
     return cfg

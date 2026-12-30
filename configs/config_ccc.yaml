@@ -12,7 +12,6 @@ dataset:
   active_percentile: 98
 
 histology:
-  exclude_target_cell: true  # Mask the receiver in the local H&E crop.
   finetune_encoder: false  # Fine-tuning also refreshes all three CMI terms.
 
 cmi:

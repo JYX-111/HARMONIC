@@ -1,4 +1,4 @@
-"""Train HARMONIC using configs/config_ccc.yaml or a file supplied with --config."""
+"""Train the HARMONIC model on paired spatial transcriptomics and H&E data."""
 
 from pathlib import Path
 

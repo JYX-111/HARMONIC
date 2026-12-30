@@ -156,7 +156,6 @@ class CMIGraphBuilder(nn.Module):
         amp: bool = True,
         expr_pca_dim: int = 16,
         modality_weights: tuple[float, float, float] = (1.0, 1.0, 1.0),
-        exclude_target_cell: bool = True,
     ) -> dict[str, Any]:
 
         he = sample["he"]  # np [H,W,3]
@@ -309,17 +308,15 @@ class CMIGraphBuilder(nn.Module):
                 raise ValueError(f"Global window {gp_req}px exceeds H&E mosaic {context_images.shape[:2]}")
             context_xy += center_offset(context_images, he)
 
-        receiver_mask = None
-        if exclude_target_cell:
-            multi = he_by_slice is not None
-            receiver_mask = LocalReceiverMask(
-                sample.get("mask_ids", sample.get("cell_ids")),
-                node_slice_offset_np,
-                sample.get("mask_by_slice_offset", {}) if multi else {0: sample.get("mask")},
-                he_by_slice if multi else {0: he},
-                context_images if multi else {0: context_images},
-                repeated_origins,
-            )
+        multi = he_by_slice is not None
+        receiver_mask = LocalReceiverMask(
+            sample.get("mask_ids", sample.get("cell_ids")),
+            node_slice_offset_np,
+            sample.get("mask_by_slice_offset", {}) if multi else {0: sample.get("mask")},
+            he_by_slice if multi else {0: he},
+            context_images if multi else {0: context_images},
+            repeated_origins,
+        )
 
         morph = sample.get("morph_feat_cpu")
         if morph is None:
@@ -342,12 +339,11 @@ class CMIGraphBuilder(nn.Module):
 
         h_low = project(encode(he_by_slice if he_by_slice is not None else he, coords_np, np_ps), self.h_proj)
         l_low = project(encode(context_images, context_xy, lp, receiver_mask), self.z_proj)
-        if receiver_mask is not None:
-            counts = receiver_mask.counts
-            print(
-                f"[stage] Local H&E: removed receiver in {np.count_nonzero(counts)}/{N} "
-                f"patches ({lp} px), masked pixels={counts.sum()}"
-            )
+        counts = receiver_mask.counts
+        print(
+            f"[stage] Local H&E: removed receiver in {np.count_nonzero(counts)}/{N} "
+            f"patches ({lp} px), masked pixels={counts.sum()}"
+        )
         g_low = project(encode(context_images, context_xy, gp_req), self.z_proj)
 
         l_tilde, ortho_stats = orthogonalize_local_by_global(
@@ -726,7 +722,7 @@ class CMIGraphBuilder(nn.Module):
                 "z_multiscale": {
                     "mpp": float(mpp_f),
                     "local_um": lp * mpp_f,
-                    "exclude_target_cell": exclude_target_cell,
+                    "exclude_target_cell": True,
                     "global_um": gp_req * mpp_f,
                     "node_patch_um": np_ps * mpp_f,
                     "node_patch_px": np_ps,
