@@ -1,6 +1,6 @@
 # Training paths are relative to this YAML file.
-# Put example.h5ad and HE.npy in data/example/ alongside each other.
-# The shared ligand-receptor table lives at data/lr_pairs.csv.
+# From the data_example download, place lr_pairs.csv in data/ and
+# the paired example.h5ad and HE.npy in data/example/.
 seed: 7
 device: auto
 

@@ -19,8 +19,7 @@ simulation/barrier/data/
 /dist/
 
 # Downloaded examples and local runs
-/data/*
-!/data/lr_pairs.csv
+/data/
 /weights/
 /outputs/
 /configs/*.local.yaml

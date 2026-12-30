@@ -1,10 +1,12 @@
 """Load cell profiles and registered histology and construct directed LR graphs.
 
-Each sample contains an AnnData file and HE.npy. Instance labels live in
-adata.uns["instance_mask"] or mask.npy. The dataset root contains lr_pairs.csv.
-Legacy paired expression and metadata tables are
-accepted when the sample has no .h5ad file. Edge attributes are pixel distance,
-ligand-receptor coexpression and the LR pair index, in that order.
+Place the shared lr_pairs.csv in the dataset root. Each sample subdirectory
+contains an AnnData file and HE.npy, with instance labels in
+adata.uns["instance_mask"] or mask.npy. The loader also accepts paired legacy
+expression and metadata tables when the sample has no .h5ad file.
+
+Edge attributes are pixel distance, ligand-receptor coexpression and the LR
+pair index, in that order.
 """
 
 from __future__ import annotations

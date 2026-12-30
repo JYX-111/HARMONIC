@@ -1,4 +1,4 @@
-"""Run HARMONIC on a registered spatial transcriptomics sample."""
+"""Train HARMONIC using configs/config_ccc.yaml or a file supplied with --config."""
 
 from pathlib import Path
 

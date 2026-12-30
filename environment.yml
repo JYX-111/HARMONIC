@@ -1,3 +1,4 @@
+# Create this environment from the repository root with conda env create -f environment.yml.
 name: harmonic
 channels:
   - conda-forge

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "harmonic-ccc"
 version = "0.1.0rc1"
-description = "Cell-resolved ligand–receptor inference from spatial transcriptomics and registered histology"
+description = "Cell-resolved ligand–receptor inference from paired H5AD and H&E data"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

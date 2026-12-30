@@ -24,48 +24,18 @@ conda env create -f environment.yml
 conda activate harmonic
 ```
 
-Training and full inference use the [Prov-GigaPath tile encoder](https://huggingface.co/prov-gigapath/prov-gigapath). Obtain access and authenticate with Hugging Face in the environment where you run HARMONIC. The encoder loads separately through `timm`. You can run the input and checkpoint check below without downloading GigaPath.
+HARMONIC uses the [Prov-GigaPath tile encoder](https://huggingface.co/prov-gigapath/prov-gigapath) for H&E feature extraction. Obtain access and authenticate with Hugging Face before training. The encoder loads separately through `timm`.
 
 ## Mouse brain example
 
-The example covers a contiguous 7 × 7 region of a Xenium mouse brain section. It contains **4,978 cells and 5,075 genes** registered to a 3,584 × 3,584 RGB image at 0.5 µm per pixel. The HARMONIC checkpoint was fitted on this region and is provided to reproduce inference on the same sample.
+The example covers a 7 × 7 region of a Xenium mouse brain section. It contains **4,978 cells and 5,075 genes** registered to a 3,584 × 3,584 RGB image at 0.5 µm per pixel.
 
-### Download and place the files
+| Google Drive | Contents |
+| --- | --- |
+| [data_example](https://drive.google.com/drive/folders/1wWLokxSQWxrvXxm5aS7hhZUpryVsKHsj) | `example.h5ad` with the cell segmentation mask, the registered `HE.npy` image and the mouse `lr_pairs.csv` reference table |
+| [weights_example](https://drive.google.com/drive/folders/18trNVDvUs1bg8MLddhdY9jI33XR_Hnm-) | `harmonic.pt` contains HARMONIC weights trained on this region. GigaPath weights are distributed separately. |
 
-Download the **contents** of the two Google Drive folders. Create the destination directories shown below and keep the original filenames.
-
-| Google Drive | Files | Destination in the repository |
-| --- | --- | --- |
-| [data_example](https://drive.google.com/drive/folders/1wWLokxSQWxrvXxm5aS7hhZUpryVsKHsj) | `example.h5ad`, `HE.npy` | `data/example/` |
-| [weights_example](https://drive.google.com/drive/folders/18trNVDvUs1bg8MLddhdY9jI33XR_Hnm-) | `harmonic.pt` | `weights/` |
-
-The shared [mouse LR table](data/lr_pairs.csv) is included in the repository. The sample itself consists of two files. The cell segmentation mask is stored in the H5AD file.
-
-```text
-HARMONIC/
-├── configs/
-│   └── config_ccc.yaml
-├── data/
-│   ├── lr_pairs.csv
-│   └── example/
-│       ├── example.h5ad
-│       └── HE.npy
-├── weights/
-│   └── harmonic.pt
-├── main.py
-└── predict_example.py
-```
-
-### Run the checkpoint
-
-```bash
-python predict_example.py --check-only
-python predict_example.py
-```
-
-The first command verifies the three input files against the recorded checksums and loads the HARMONIC parameters on CPU. The second command rebuilds the candidate graph, extracts image features and scores the interactions. The checkpoint contains the expression network, graph encoder, edge decoder, training settings and feature order.
-
-The reference run scored **433,973** candidate interactions and retained **86,795** at the global top 20% cutoff. Predictions are written to `outputs/predictions/`. For a repeat run, choose a new directory with `--output outputs/repeat`. If you use `--data`, point it to the directory containing both `lr_pairs.csv` and `example/`.
+For the default configuration, place `lr_pairs.csv` in `data/` and the paired `example.h5ad` and `HE.npy` in `data/example/`. Training with `main.py` fits a new model and does not require the example weights.
 
 ## Prepare your own sample
 
@@ -91,29 +61,6 @@ The mask and image use the same pixel grid. At pixel `(x, y)`, the label is `ins
 - **HE.npy** contains an H × W × 3 RGB array. Use `uint8` values in [0, 255] or floating-point values in [0, 1]. Set `dataset.mpp` to the physical pixel size in µm per pixel.
 - **data/lr_pairs.csv** is the shared LR reference for the dataset. Use columns `ligand` and `receptor`, with optional `pathway` and `type`. Separate complex subunits with `&` or `_`. For another species, supply a matching LR reference and keep the original table for the mouse example.
 
-### Inspect the paired input
-
-```python
-import anndata as ad
-import numpy as np
-
-adata = ad.read_h5ad("data/example/example.h5ad")
-he = np.load("data/example/HE.npy", mmap_mode="r")
-xy = adata.obsm["spatial"]
-mask = adata.uns["instance_mask"]
-labels = np.asarray(adata.obs.get("mask_id", adata.obs_names), dtype=np.int64)
-
-assert adata.obs_names.is_unique and adata.var_names.is_unique
-assert xy.shape == (adata.n_obs, 2)
-assert he.shape == (*mask.shape, 3)
-assert ((xy >= 0) & (xy < [he.shape[1], he.shape[0]])).all()
-assert (labels > 0).all() and np.unique(labels).size == adata.n_obs
-assert np.isin(labels, np.unique(mask)).all()
-print(adata.shape, he.shape, mask.shape)
-```
-
-For the mouse brain example this prints `(4978, 5075) (3584, 3584, 3) (3584, 3584)`.
-
 <details>
 <summary>Additional fields in the mouse brain example</summary>
 
@@ -136,15 +83,7 @@ dataset:
   active_percentile: 98
 ```
 
-```bash
-# Train on the downloaded example with the default configuration
-python main.py
-
-# Train on your own sample with a separate configuration
-python main.py --config configs/section_01.yaml
-```
-
-The example checkpoint is only needed for `predict_example.py`. Training learns HARMONIC parameters for the selected sample. After a pip installation, `harmonic --config configs/config_ccc.yaml` also runs training.
+Run `python main.py` with the default configuration or `python main.py --config configs/section_01.yaml` with your own configuration.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
@@ -161,7 +100,7 @@ The local and global tissue windows span 250 µm and 1,000 µm per side. Automat
 
 ## Outputs
 
-Training writes to `outputs/<sample_id>/` by default. Checkpoint inference writes to `outputs/predictions/`.
+Training writes to `outputs/<sample_id>/` by default.
 
 | File | Contents |
 | --- | --- |
@@ -169,14 +108,6 @@ Training writes to `outputs/<sample_id>/` by default. Checkpoint inference write
 | `pred_edges.csv` | The highest-scoring interactions across all LR pairs, using the configured percentage. |
 
 Each row contains `src_cell_id`, `dst_cell_id`, `ligand`, `receptor`, `pathway`, `mechanism` and `score`, together with dataset, sample and slice identifiers. The score averages the final layer's pre-softmax attention logits across heads and rescales them within the sample. Use it to rank candidate interactions within that sample.
-
-## Tests
-
-The CPU tests use small synthetic inputs and run without the example downloads or pretrained weights.
-
-```bash
-python -m unittest discover -s tests -v
-```
 
 ## Simulation
 
