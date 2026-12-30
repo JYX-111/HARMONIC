@@ -1,59 +1,19 @@
-# -*- coding: utf-8 -*-
-"""
-cell_morph_features.py
-
-Features kept (per user request):
-- area
-- bbox_area
-- convex_area
-- eccentricity
-- equivalent_diameter
-- extent
-- major_axis_length
-- minor_axis_length
-- orientation
-- perimeter
-- solidity
-- hw_ratios  (major/minor)
-
-NOTE:
-- We intentionally DO NOT include filled_area (not meaningful for cells here).
-
-Implementation:
-- Uses skimage.measure.regionprops for robust, standard definitions.
-- Optionally standardizes features across cells (z-score), with log1p for size-like features.
-
-Outputs:
-- feat_np: float32 [N,K]
-- names: list[str] length K (order matches columns)
-
-"""
+"""Compute twelve interpretable cell descriptors from an instance mask."""
 
 from __future__ import annotations
 
-from typing import List, Tuple, Sequence, Dict, Any
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
-
-try:
-    from skimage.measure import regionprops
-except Exception as e:
-    raise ImportError("scikit-image is required for morphology feature extraction (skimage.measure.regionprops).") from e
+from skimage.measure import regionprops
 
 
-# -----------------------------
-# helpers
-# -----------------------------
-def _safe_float(x: Any, default: float = 0.0) -> float:
-    try:
-        if x is None:
-            return float(default)
-        v = float(x)
-        if np.isnan(v) or np.isinf(v):
-            return float(default)
-        return v
-    except Exception:
-        return float(default)
+def _safe_float(x: Any, default: float | None = 0.0) -> float | None:
+    if x is None:
+        return default
+    value = float(x)
+    return value if np.isfinite(value) else default
 
 
 def _bbox_area_from_bbox(bbox: Sequence[int]) -> float:
@@ -79,11 +39,11 @@ def compute_cell_morph_features(
     cell_ids: Sequence[int] | Sequence[str],
     *,
     standardize: bool = True,
-) -> Tuple[np.ndarray, List[str]]:
+) -> tuple[np.ndarray, list[str]]:
     """
     Args:
       mask: [H,W] instance labels (0 background)
-      cell_ids: length N list, corresponding to meta/data cell ids
+      cell_ids: positive integer mask labels in expression row order
       standardize: if True, log1p size-like features then z-score across cells
 
     Returns:
@@ -93,29 +53,29 @@ def compute_cell_morph_features(
     if mask.ndim != 2:
         raise ValueError(f"mask must be 2D [H,W], got shape={mask.shape}")
 
-    # normalize ids -> int
-    ids: List[int] = []
-    for cid in cell_ids:
-        try:
-            ids.append(int(cid))
-        except Exception:
-            # if cannot cast, keep placeholder -1; will end up zeros
-            ids.append(-1)
+    ids = [int(label) for label in cell_ids]
 
     N = len(ids)
 
-    # compute regionprops for all labels present (exclude background)
-    # regionprops expects non-negative ints
     m = np.asarray(mask)
-    if m.dtype.kind not in ("i", "u"):
-        m = m.astype(np.int32, copy=False)
+    if m.dtype.kind == "f" and np.isfinite(m).all() and (m == np.floor(m)).all():
+        m = m.astype(np.int64)
+    if m.dtype.kind not in "iu" or m.min() < 0:
+        raise ValueError("The instance mask must contain nonnegative integer labels.")
 
-    props = regionprops(m)
+    # regionprops allocates by maximum label. Dense temporary labels avoid
+    # large allocations for specimens with sparse, globally assigned IDs.
+    if int(m.max()) > max(65536, 4 * N):
+        labels = np.unique(m)
+        labels = labels[labels > 0]
+        dense = np.zeros(m.shape, dtype=np.int32)
+        for start in range(0, len(m), 512):
+            block = m[start : start + 512]
+            dense[start : start + 512] = np.searchsorted(labels, block, side="right")
+        prop_map = {int(labels[p.label - 1]): p for p in regionprops(dense)}
+    else:
+        prop_map = {int(p.label): p for p in regionprops(m)}
 
-    # map label -> props
-    prop_map: Dict[int, Any] = {int(p.label): p for p in props}
-
-    # feature names (order fixed!)
     names = [
         "area",
         "bbox_area",
@@ -134,9 +94,12 @@ def compute_cell_morph_features(
     feat = np.zeros((N, K), dtype=np.float32)
 
     for i, cid in enumerate(ids):
-        p = prop_map.get(int(cid), None)
-        if p is None:
-            continue
+        if cid not in prop_map:
+            raise ValueError(
+                f"Instance label {cid} is absent from the mask. Check adata.obs['mask_id'] "
+                "and use an instance mask with a distinct label for each cell."
+            )
+        p = prop_map[cid]
 
         area = _safe_float(getattr(p, "area", 0.0), 0.0)
         bbox_area = _safe_float(getattr(p, "area_bbox", None), None)
@@ -144,11 +107,7 @@ def compute_cell_morph_features(
             bbox_area = _bbox_area_from_bbox(getattr(p, "bbox", (0, 0, 0, 0)))
         convex_area = _safe_float(getattr(p, "area_convex", None), None)
         if convex_area is None:
-            # fallback: area of convex_image
-            try:
-                convex_area = float(np.sum(getattr(p, "convex_image")))
-            except Exception:
-                convex_area = 0.0
+            convex_area = float(np.sum(p.convex_image))
 
         eccentricity = _safe_float(getattr(p, "eccentricity", 0.0), 0.0)
         equiv_d = _safe_float(getattr(p, "equivalent_diameter_area", None), None)
@@ -156,8 +115,8 @@ def compute_cell_morph_features(
             equiv_d = _equiv_diameter_from_area(area)
 
         extent = _safe_float(getattr(p, "extent", 0.0), 0.0)
-        major = _safe_float(getattr(p, "major_axis_length", 0.0), 0.0)
-        minor = _safe_float(getattr(p, "minor_axis_length", 0.0), 0.0)
+        major = _safe_float(p.axis_major_length, 0.0)
+        minor = _safe_float(p.axis_minor_length, 0.0)
         orientation = _safe_float(getattr(p, "orientation", 0.0), 0.0)
         perimeter = _safe_float(getattr(p, "perimeter", 0.0), 0.0)
         solidity = _safe_float(getattr(p, "solidity", 0.0), 0.0)

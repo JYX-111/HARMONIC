@@ -8,3 +8,22 @@ __pycache__/
 simulation/barrier/output/
 simulation/barrier/viz/
 simulation/barrier/data/
+
+# Local environments and build products
+.env
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+/build/
+/dist/
+
+# Downloaded examples and local runs
+/data/*
+!/data/lr_pairs.csv
+/weights/
+/outputs/
+/configs/*.local.yaml
+*.h5ad
+*.safetensors
+*.ckpt

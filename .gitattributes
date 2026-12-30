@@ -1,0 +1,2 @@
+# Preserve the CRLF bytes recorded in the example checkpoint.
+data/lr_pairs.csv -text whitespace=cr-at-eol

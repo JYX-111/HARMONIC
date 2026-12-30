@@ -1,72 +1,186 @@
 # HARMONIC
 
-![python](https://img.shields.io/badge/python-3.10%2B-blue)
-![pytorch](https://img.shields.io/badge/PyTorch-2.9.0-orange)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![PyTorch](https://img.shields.io/badge/PyTorch-2.7%2B-orange)
 
----
+HARMONIC infers directed cell–cell communication from spatial transcriptomics and a registered H&E image. It ranks candidate ligand–receptor (LR) interactions between individual cells using gene expression, cellular morphology and the tissue architecture around each receiver. Three conditional mutual information (CMI) terms guide self-supervised learning without annotated communication events.
 
-## Overview
-
-Cell-cell communication (CCC) is essential to how life forms and functions. Recent tools achieve single-cell-resolved CCC inference utilizing spatial transcriptomics (ST). However, most ignore the modeling of tissue contexts surrounding cells, causing high false-positive/negative rates. Here, we propose HARMONIC, a CCC inference method integrating multimodal ST and hematoxylin and eosin (H&E)-stained images. HARMONIC causally modeling the transcriptomic-to-contextual relationships for CCC inference. The state-of-the-art performance was verified across ST platforms, species and healthy/diseased status, on both synthetic and biological samples. HARMONIC was applied in various real-world scenarios, especially on tissues with clear morphological boundaries, including cortical layers in mouse brain, medullary-cortex structures in mouse kidney, as well as tumor-stromal/immune interface. Significant refinement of false-positive/negative predictions was observed compared to ST-only CCC tools.
-
----
+[Mouse brain example](#mouse-brain-example) · [Prepare your own sample](#prepare-your-own-sample) · [Training](#training) · [Outputs](#outputs) · [Simulation](#simulation)
 
 ## Installation
 
-### Environment Setup
-
-Create a conda environment using the provided configuration:
+Run the commands below from the repository root. We recommend Python 3.11.
 
 ```bash
-conda env create -f environment.yaml
-conda activate ccc
+git clone https://github.com/JYX-111/HARMONIC.git
+cd HARMONIC
+python -m pip install .
 ```
 
-### Requirements
+Alternatively, use the [Conda environment](environment.yml) and run the Python scripts directly.
 
-- Python ≥ 3.10
-- PyTorch 2.9.0 (CUDA 12.6)
-- Key dependencies:
-  - `numpy`, `scipy`, `pandas` — data processing / numerics
-  - `pyyaml` — configuration management
-  - `scikit-image` — morphology / image feature extraction
-  - `timm`, `huggingface-hub` — pretrained vision encoder loading
-  - `pillow`, `imageio`, `tifffile` — image I/O
+```bash
+conda env create -f environment.yml
+conda activate harmonic
+```
 
-## Data Preparation
+Training and full inference use the [Prov-GigaPath tile encoder](https://huggingface.co/prov-gigapath/prov-gigapath). Obtain access and authenticate with Hugging Face in the environment where you run HARMONIC. The encoder loads separately through `timm`. You can run the input and checkpoint check below without downloading GigaPath.
 
-### Directory Structure
+## Mouse brain example
 
-Organize your data following this structure:
+The example covers a contiguous 7 × 7 region of a Xenium mouse brain section. It contains **4,978 cells and 5,075 genes** registered to a 3,584 × 3,584 RGB image at 0.5 µm per pixel. The HARMONIC checkpoint was fitted on this region and is provided to reproduce inference on the same sample.
+
+### Download and place the files
+
+Download the **contents** of the two Google Drive folders. Create the destination directories shown below and keep the original filenames.
+
+| Google Drive | Files | Destination in the repository |
+| --- | --- | --- |
+| [data_example](https://drive.google.com/drive/folders/1wWLokxSQWxrvXxm5aS7hhZUpryVsKHsj) | `example.h5ad`, `HE.npy` | `data/example/` |
+| [weights_example](https://drive.google.com/drive/folders/18trNVDvUs1bg8MLddhdY9jI33XR_Hnm-) | `harmonic.pt` | `weights/` |
+
+The shared [mouse LR table](data/lr_pairs.csv) is included in the repository. The sample itself consists of two files. The cell segmentation mask is stored in the H5AD file.
 
 ```text
-data_root/
-  lr_pairs.csv
-  └── {sample_id}/
-      ├── HE.npy
-      ├── mask.npy
-      ├── *_data.csv
-      ├── *_meta.csv
-      └── HE_global.npy(Possible)
+HARMONIC/
+├── configs/
+│   └── config_ccc.yaml
+├── data/
+│   ├── lr_pairs.csv
+│   └── example/
+│       ├── example.h5ad
+│       └── HE.npy
+├── weights/
+│   └── harmonic.pt
+├── main.py
+└── predict_example.py
 ```
 
-### Required Files
+### Run the checkpoint
 
-**At dataset root:**
-1. `lr_pairs.csv` — ligand–receptor pair dataset
+```bash
+python predict_example.py --check-only
+python predict_example.py
+```
 
-**For each `{sample_id}/`:**
-1. `HE.npy` — H&E image array
-2. `mask.npy` — segmentation mask array  
-3. `*_data.csv` — gene expression table
-4. `*_meta.csv` — cell possition table
-5. `HE_global.npy` — optional global H&E context array (if available)
+The first command verifies the three input files against the recorded checksums and loads the HARMONIC parameters on CPU. The second command rebuilds the candidate graph, extracts image features and scores the interactions. The checkpoint contains the expression network, graph encoder, edge decoder, training settings and feature order.
 
-### Data Preprocessing
+The reference run scored **433,973** candidate interactions and retained **86,795** at the global top 20% cutoff. Predictions are written to `outputs/predictions/`. For a repeat run, choose a new directory with `--output outputs/repeat`. If you use `--data`, point it to the directory containing both `lr_pairs.csv` and `example/`.
 
-Data should be log-normalized with gene-wise scaling. For H&E feature extraction, please refer to:
+## Prepare your own sample
 
-- [Prov-GigaPath](https://github.com/prov-gigapath/prov-gigapath)
+For a sample named `section_01`, place `section_01.h5ad` and `HE.npy` together in `data/section_01/`. Keep the expression matrix, cell identifiers, spatial coordinates and segmentation labels together in AnnData. The paired H&E image stays in a separate NumPy file.
+
+### H5AD fields
+
+Let `N` be the number of cells, `G` the number of genes, and `H` and `W` the height and width of the registered image in pixels.
+
+| Field | Shape | Contents |
+| --- | --- | --- |
+| `adata.X` | N × G | Dense or sparse, finite, nonnegative expression values before log transformation. HARMONIC applies `log1p` and row-wise quantile normalization by default. |
+| `adata.obs_names` | N | Unique cell identifiers. The output tables preserve these identifiers. |
+| `adata.var_names` | G | Unique gene symbols matching the LR table, including capitalization. |
+| `adata.obsm["spatial"]` | N × 2 | Cell centres in **(x, y)** order, in H&E pixels from the upper-left corner, aligned with the rows of `adata.X`. |
+| `adata.obs["mask_id"]` | N | A unique positive integer per cell matching its instance label. This field is optional when `obs_names` already contain the corresponding integer labels. |
+| `adata.uns["instance_mask"]` | H × W | Integer segmentation map. Use 0 for background and a distinct positive label for every cell. Each label must identify one cell. |
+
+The mask and image use the same pixel grid. At pixel `(x, y)`, the label is `instance_mask[y, x]` and the RGB value is `HE[y, x, :]`. A binary foreground mask alone cannot distinguish adjacent cells.
+
+### Registered H&E and LR table
+
+- **HE.npy** contains an H × W × 3 RGB array. Use `uint8` values in [0, 255] or floating-point values in [0, 1]. Set `dataset.mpp` to the physical pixel size in µm per pixel.
+- **data/lr_pairs.csv** is the shared LR reference for the dataset. Use columns `ligand` and `receptor`, with optional `pathway` and `type`. Separate complex subunits with `&` or `_`. For another species, supply a matching LR reference and keep the original table for the mouse example.
+
+### Inspect the paired input
+
+```python
+import anndata as ad
+import numpy as np
+
+adata = ad.read_h5ad("data/example/example.h5ad")
+he = np.load("data/example/HE.npy", mmap_mode="r")
+xy = adata.obsm["spatial"]
+mask = adata.uns["instance_mask"]
+labels = np.asarray(adata.obs.get("mask_id", adata.obs_names), dtype=np.int64)
+
+assert adata.obs_names.is_unique and adata.var_names.is_unique
+assert xy.shape == (adata.n_obs, 2)
+assert he.shape == (*mask.shape, 3)
+assert ((xy >= 0) & (xy < [he.shape[1], he.shape[0]])).all()
+assert (labels > 0).all() and np.unique(labels).size == adata.n_obs
+assert np.isin(labels, np.unique(mask)).all()
+print(adata.shape, he.shape, mask.shape)
+```
+
+For the mouse brain example this prints `(4978, 5075) (3584, 3584, 3) (3584, 3584)`.
+
+<details>
+<summary>Additional fields in the mouse brain example</summary>
+
+The source expression values include fractional values. The example retains them in `adata.X`. The layer `adata.layers["harmonic_log1p_quantile"]` preserves the training normalization across platforms that order tied values differently. HARMONIC reuses it only when quantile normalization is enabled and the expression digest matches `adata.uns["harmonic_X_sha256"]`.
+
+Centroid-seeded watershed partitioned the original binary foreground. The flag `adata.obs["split_component"]` identifies cells whose internal boundaries were estimated within a shared component. The fields `source_tile` and `source_id` in `adata.obs` record the source of each cell. Sample metadata are in `adata.uns["example_info"]`. New samples do not require these additional fields.
+
+</details>
+
+## Training
+
+Use [configs/config_ccc.yaml](configs/config_ccc.yaml) for training. Relative data, image and output paths resolve from the YAML file's directory. The default sample is `example`. To train on `data/section_01/`, copy the configuration to `configs/section_01.yaml` and set the dataset fields for your sample.
+
+```yaml
+dataset:
+  root: ../data
+  sample_id: "section_01"
+  mpp: 0.5
+  neighborhood_um: 300.0
+  active_percentile: 98
+```
+
+```bash
+# Train on the downloaded example with the default configuration
+python main.py
+
+# Train on your own sample with a separate configuration
+python main.py --config configs/section_01.yaml
+```
+
+The example checkpoint is only needed for `predict_example.py`. Training learns HARMONIC parameters for the selected sample. After a pip installation, `harmonic --config configs/config_ccc.yaml` also runs training.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `seed` / `device` | `7` / `auto` | Select the random seed and use CUDA when available. |
+| `dataset.neighborhood_um` | `300.0` | Candidate sender–receiver radius in µm. |
+| `dataset.active_percentile` | `98` | Within-cell expression percentile used to identify active genes. |
+| `histology.exclude_target_cell` | `true` | Mask the receiver in its local H&E context. |
+| `histology.finetune_encoder` | `false` | Keep the pretrained encoder frozen. Setting this to `true` fine-tunes it and refreshes the image features, all three CMI terms and the corresponding self-supervisory targets. |
+| `cmi.global_he_path` | `null` | Select the global H&E image automatically or supply a registered image path. |
+| `train.epochs` / `train.lr` | `400` / `0.001` | Training epochs and learning rate. |
+| `output.out_dir` / `output.keep_top_percent` | `../outputs` / `20.0` | Output directory and percentage of ranked interactions to retain globally. |
+
+The local and global tissue windows span 250 µm and 1,000 µm per side. Automatic selection uses a centred `HE_global.npy` if present, then the sample's `HE.npy` if it covers the global window. The mouse example uses the same `HE.npy` for both scales. For smaller images, supply a larger registered mosaic at the same resolution or use spatially indexed tiles such as `2_3` with neighbouring tiles.
+
+## Outputs
+
+Training writes to `outputs/<sample_id>/` by default. Checkpoint inference writes to `outputs/predictions/`.
+
+| File | Contents |
+| --- | --- |
+| `pred_edges_all.csv` | All scored candidate LR interactions, sorted by descending score. |
+| `pred_edges.csv` | The highest-scoring interactions across all LR pairs, using the configured percentage. |
+
+Each row contains `src_cell_id`, `dst_cell_id`, `ligand`, `receptor`, `pathway`, `mechanism` and `score`, together with dataset, sample and slice identifiers. The score averages the final layer's pre-softmax attention logits across heads and rescales them within the sample. Use it to rank candidate interactions within that sample.
+
+## Tests
+
+The CPU tests use small synthetic inputs and run without the example downloads or pretrained weights.
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+## Simulation
+
+The [barrier](simulation/barrier/) and [permissive](simulation/permissive/) benchmarks use their own data and scripts. The Conda environment includes Matplotlib. For pip installations, use `python -m pip install ".[simulation]"` to add the plotting dependency.
 
 ### Systhetic Data and Validation
 
@@ -101,54 +215,6 @@ Based on the simulated datasets, we generated the corresponding ground-truth lab
 #### Tutorial
 
 Run the "run_all.sh" file in the corresponding folder to obtain the box plots and visualizations for the corresponding experiment.
-
-## Usage
-
-### Running
-
-Adjust the key parameters in your config file and run the main entrypoint:
-
-```yaml
-# Example key parameters (edit in your config YAML)
-seed: 7
-device: cuda:0
-R: 1
-output:
-    out_dir: /path/to/outputs/
-dataset:
-    dataset_id: dataset_id
-    root: /path/to/data/
-    sample_id: "sample_id"
-    active_percentile: 98
-causal:
-    enabled: true
-    tile_size_px: 1536
-    global_he_path: "/path/to/HE_global.npy/" # optional: pre-built global HE mosaic (.npy). If empty, will stitch neighbors.
-    patch_size_px: 100
-    local_um: 250.0
-    global_um: 1000.0
-    node_patch_um: 80.0
-train:
-    epochs: 400
-    lr: 0.001
-    weight_decay: 0.0001
-    grad_clip: 5.0
-    print_every: 25
-```
-
-Launch running:
-```launch
-python main.py
-```
-
-### Output Format
-Outputs are saved to OUT_ROOT/dataset_id/sample_id/:
-- pred_edges.csv: Filtered results including src_cell_id、dst_cell_id、ligand、receptor、pathway、mechanism and score.
-
-### HARMONIC on one example
-
-&nbsp;&nbsp;For the **Human Ovary Cancer** region shown in **Figure 3** of our paper, we provide one corresponding HARMONIC model weight file. <br>
-&nbsp;&nbsp;The file is stored in Google One and can be accessed from the following link:[https://drive.google.com/drive/folders/1UAy6AT9znP8tWUr6OXLcdKpDKMHU0Xfm?usp=sharing].
 
 ## Citation
 If you use HARMONIC in your research, please cite:
