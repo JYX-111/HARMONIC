@@ -5,7 +5,7 @@
 
 HARMONIC infers directed cell–cell communication from spatial transcriptomics and a registered H&E image. It ranks candidate ligand–receptor (LR) interactions between individual cells using gene expression, cellular morphology and the tissue architecture around each receiver. Three conditional mutual information (CMI) terms guide self-supervised learning without annotated communication events.
 
-[Input data](#prepare-your-own-sample) · [Training](#training) · [Outputs](#outputs) · [Mouse brain example](#mouse-brain-example) · [Simulation](#simulation)
+[Input data](#input-data-and-file-formats) · [Training](#training) · [Outputs](#outputs) · [Mouse brain example](#mouse-brain-example) · [Simulation](#simulation)
 
 ## Installation
 
@@ -26,13 +26,13 @@ conda activate harmonic
 
 HARMONIC uses the [Prov-GigaPath tile encoder](https://huggingface.co/prov-gigapath/prov-gigapath) for H&E feature extraction. Obtain access and authenticate with Hugging Face before training. The encoder loads separately through `timm`.
 
-## Prepare your own sample
+## Input data and file formats
 
-For a sample named `section_01`, place `section_01.h5ad` and `HE.npy` together in `data/section_01/`. Keep the expression matrix, cell identifiers, spatial coordinates and segmentation labels together in AnnData. The paired H&E image stays in a separate NumPy file.
+Each sample comprises cell-resolved spatial transcriptomics data in AnnData format (`<sample_id>.h5ad`) and a registered H&E image (`HE.npy`). Both files reside in `data/<sample_id>/`. Samples in the same dataset share a ligand–receptor reference table (`data/lr_pairs.csv`).
 
 ### H5AD fields
 
-Let `N` be the number of cells, `G` the number of genes, and `H` and `W` the height and width of the registered image in pixels.
+In the table below, N and G denote the numbers of cells and genes, respectively. H and W denote the image height and width in pixels.
 
 | Field | Shape | Contents |
 | --- | --- | --- |
@@ -41,14 +41,14 @@ Let `N` be the number of cells, `G` the number of genes, and `H` and `W` the hei
 | `adata.var_names` | G | Unique gene symbols matching the LR table, including capitalization. |
 | `adata.obsm["spatial"]` | N × 2 | Cell centres in **(x, y)** order, in H&E pixels from the upper-left corner, aligned with the rows of `adata.X`. |
 | `adata.obs["mask_id"]` | N | A unique positive integer per cell matching its instance label. This field is optional when `obs_names` already contain the corresponding integer labels. |
-| `adata.uns["instance_mask"]` | H × W | Integer segmentation map. Use 0 for background and a distinct positive label for every cell. Each label must identify one cell. |
+| `adata.uns["instance_mask"]` | H × W | Integer segmentation map with 0 for background and a unique positive label for each cell. |
 
 The mask and image use the same pixel grid. At pixel `(x, y)`, the label is `instance_mask[y, x]` and the RGB value is `HE[y, x, :]`. HARMONIC uses the instance label to mask the receiver cell in its local H&E crop. A binary foreground mask alone cannot distinguish adjacent cells.
 
-### Registered H&E and LR table
+### Registered H&E image and ligand–receptor reference
 
-- **HE.npy** contains an H × W × 3 RGB array. Use `uint8` values in [0, 255] or floating-point values in [0, 1]. Set `dataset.mpp` to the physical pixel size in µm per pixel.
-- **data/lr_pairs.csv** is the shared LR reference for the dataset. Use columns `ligand` and `receptor`, with optional `pathway` and `type`. Separate complex subunits with `&` or `_`. For another species, supply a matching LR reference and keep the original table for the mouse example.
+- `HE.npy` stores an H × W × 3 RGB array with `uint8` values in [0, 255] or floating-point values in [0, 1]. The parameter `dataset.mpp` specifies the image resolution in µm per pixel.
+- `data/lr_pairs.csv` lists ligand–receptor pairs for the species under study. The required columns are `ligand` and `receptor`. The optional columns are `pathway` and `type`. Subunits of a complex are separated by `&` or `_`.
 
 ## Training
 
@@ -75,19 +75,9 @@ Each row contains `src_cell_id`, `dst_cell_id`, `ligand`, `receptor`, `pathway`,
 
 We trained HARMONIC on a 7 × 7 grid of adjacent tiles from the Xenium 5K mouse brain dataset. This region contains 4,978 cells and 5,075 genes. The registered H&E image measures 3,584 × 3,584 pixels at 0.5 µm per pixel.
 
-- [Download the example data](https://drive.google.com/drive/folders/1wWLokxSQWxrvXxm5aS7hhZUpryVsKHsj) from Google Drive. The folder contains `example.h5ad` with the cell segmentation mask, the paired `HE.npy` image and the mouse ligand–receptor table `lr_pairs.csv`.
-- [Download the HARMONIC weights](https://drive.google.com/drive/folders/18trNVDvUs1bg8MLddhdY9jI33XR_Hnm-) from Google Drive. The checkpoint `harmonic.pt` contains the model weights for this region. The [GigaPath encoder](https://huggingface.co/prov-gigapath/prov-gigapath) is distributed separately.
+The [example data](https://drive.google.com/drive/folders/1wWLokxSQWxrvXxm5aS7hhZUpryVsKHsj) comprise the spatial transcriptomics dataset (`example.h5ad`), the registered H&E image (`HE.npy`) and the mouse ligand–receptor reference table (`lr_pairs.csv`). The [HARMONIC weights](https://drive.google.com/drive/folders/18trNVDvUs1bg8MLddhdY9jI33XR_Hnm-) trained on this region are available as `harmonic.pt`. The [GigaPath encoder](https://huggingface.co/prov-gigapath/prov-gigapath) is distributed separately.
 
 The default configuration expects `lr_pairs.csv` in `data/` and both `example.h5ad` and `HE.npy` in `data/example/`. Training fits a new model without loading the example weights.
-
-<details>
-<summary>Additional fields in the mouse brain example</summary>
-
-The source expression values include fractional values. The example retains them in `adata.X`. The layer `adata.layers["harmonic_log1p_quantile"]` preserves the training normalization across platforms that order tied values differently. HARMONIC reuses it only when quantile normalization is enabled and the expression digest matches `adata.uns["harmonic_X_sha256"]`.
-
-Centroid-seeded watershed partitioned the original binary foreground. The flag `adata.obs["split_component"]` identifies cells whose internal boundaries were estimated within a shared component. The fields `source_tile` and `source_id` in `adata.obs` record the source of each cell. Sample metadata are in `adata.uns["example_info"]`. New samples do not require these additional fields.
-
-</details>
 
 ## Simulation
 
