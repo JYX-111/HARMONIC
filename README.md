@@ -37,7 +37,7 @@ In the table below, N and G denote the numbers of cells and genes, respectively.
 | Field | Shape | Contents |
 | --- | --- | --- |
 | `adata.X` | N × G | Dense or sparse, finite, nonnegative expression values before log transformation. HARMONIC applies `log1p` and row-wise quantile normalization by default. |
-| `adata.obs_names` | N | Unique cell identifiers, preserved in the interaction tables or the meta-cell membership table. |
+| `adata.obs_names` | N | Unique cell identifiers used in the single-cell interaction tables. |
 | `adata.var_names` | G | Unique gene symbols matching the LR table, including capitalization. |
 | `adata.obsm["spatial"]` | N × 2 | Cell centres in **(x, y)** order, in H&E pixels from the upper-left corner, aligned with the rows of `adata.X`. |
 | `adata.obs["mask_id"]` | N | A unique positive integer per cell matching its instance label. This field is optional when `obs_names` already contain the corresponding integer labels. |
@@ -62,7 +62,7 @@ To use a different configuration, run `python main.py --config path/to/config.ya
 
 ### Meta-cell analysis
 
-For large tissue sections, set `cell_aggregation.enabled` to `true` to reduce graph size and memory use. `cell_aggregation.cells_per_virtual_cell` sets the target number of cells per meta-cell. Interaction scores then refer to meta-cell pairs. The mouse brain example uses single-cell resolution by default.
+HARMONIC runs at single-cell resolution by default. For large tissue sections, set `cell_aggregation.enabled` to `true` to reduce graph size and memory use. `cell_aggregation.cells_per_virtual_cell` sets the target number of cells per meta-cell. Scores then refer to meta-cell pairs.
 
 ## Outputs
 
@@ -72,7 +72,6 @@ Single-cell results are written to `outputs/<sample_id>/` by default. Meta-cell 
 | --- | --- |
 | `pred_edges_all.csv` | All scored candidate LR interactions, sorted by descending score. |
 | `pred_edges.csv` | The highest-scoring interactions across all LR pairs, using the configured percentage. |
-| `meta_cell_membership.csv` | Original cell IDs and their corresponding meta-cell IDs, exported only in meta-cell mode. |
 
 Each interaction row contains `src_cell_id`, `dst_cell_id`, `ligand`, `receptor`, `pathway`, `mechanism` and `score`, together with dataset, sample and slice identifiers. The score averages the final layer's pre-softmax attention logits across heads and rescales them within the sample. Use it to rank candidate interactions within that sample.
 

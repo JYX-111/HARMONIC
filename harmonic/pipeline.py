@@ -1312,20 +1312,6 @@ def run_pipeline_for_sample(
         tag="_all",
     )
 
-    if sample.get("is_virtual_cells"):
-        membership = []
-        sources = (("virtual_cell_info_current", 0), ("virtual_cell_info_next", 1))
-        if "virtual_cell_info" in sample:
-            sources = (("virtual_cell_info", None),)
-        for key, offset in sources:
-            if key in sample:
-                info = sample[key]
-                members = pd.DataFrame({name: info[name] for name in ("cell_id", "meta_cell_id")})
-                if offset is not None:
-                    members["slice_offset"] = offset
-                membership.append(members)
-        pd.concat(membership, ignore_index=True).to_csv(out_base / "meta_cell_membership.csv", index=False)
-
     print("\n[done]")
     print("out_dir:", str(out_base))
 
