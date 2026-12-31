@@ -1,5 +1,7 @@
 """Three-term self-supervision on retained ligand–receptor interactions."""
 
+from __future__ import annotations
+
 import torch
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint

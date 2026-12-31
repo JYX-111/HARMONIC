@@ -24,9 +24,11 @@ import pandas as pd
 import torch
 from scipy import sparse
 from scipy.spatial import cKDTree
+from skimage.util import map_array
 from torch.utils.data import Dataset
 
 from .histology import validate_rgb
+from .niches import _expression_pcs
 
 
 @dataclass
@@ -310,12 +312,21 @@ def _build_active_mask(expr_log: np.ndarray, percentile: float) -> np.ndarray:
     return expr_log >= thr
 
 
-def _quantile_normalize_rows(x: np.ndarray) -> np.ndarray:
+def _quantile_normalize_rows(x: np.ndarray, *, inplace: bool = False) -> np.ndarray:
     """Align expression quantiles across cells."""
     if x.ndim != 2:
         raise ValueError(f"quantile_normalize expects 2D array, got shape={x.shape}")
     if x.size == 0:
         return x.astype(np.float32, copy=True)
+
+    if inplace:
+        # Bound temporary rank arrays before aggregation of a complete section.
+        mean_sorted = np.sort(x, axis=1).mean(axis=0)
+        rows = max(1, 4_000_000 // x.shape[1])
+        for start in range(0, len(x), rows):
+            block = x[start : start + rows]
+            np.put_along_axis(block, np.argsort(block, axis=1), mean_sorted[None, :], axis=1)
+        return x
 
     order = np.argsort(x, axis=1)
     sorted_x = np.take_along_axis(x, order, axis=1)
@@ -674,231 +685,85 @@ def _standardize_features(x: np.ndarray, eps: float = 1e-6) -> np.ndarray:
     return ((x - mu) / (sd + eps)).astype(np.float32, copy=False)
 
 
-def _pca_project(x: np.ndarray, out_dim: int) -> np.ndarray:
-    x = np.asarray(x, dtype=np.float32)
-    if x.ndim != 2 or x.shape[0] == 0:
-        return np.zeros((0, 0), dtype=np.float32)
-    d = int(min(max(0, out_dim), x.shape[0] - 1, x.shape[1]))
-    if d <= 0:
-        return np.zeros((x.shape[0], 0), dtype=np.float32)
-    xc = x - np.mean(x, axis=0, keepdims=True)
-    try:
-        _, _, vt = np.linalg.svd(xc, full_matrices=False)
-        comp = vt[:d].T
-        proj = xc @ comp
-    except np.linalg.LinAlgError:
-        proj = xc[:, :d]
-    return proj.astype(np.float32, copy=False)
-
-
-def _kmeans_pp_init(x: np.ndarray, k: int, rng: np.random.Generator) -> np.ndarray:
-    n = x.shape[0]
-    centers = np.empty((k, x.shape[1]), dtype=np.float32)
-    first = int(rng.integers(0, n))
-    centers[0] = x[first]
-    dist2 = np.sum((x - centers[0]) ** 2, axis=1)
-    for i in range(1, k):
-        total = float(np.sum(dist2))
-        if total <= 1e-12 or not np.isfinite(total):
-            centers[i] = x[int(rng.integers(0, n))]
-            continue
-        probs = dist2 / total
-        idx = int(rng.choice(n, p=probs))
-        centers[i] = x[idx]
-        new_dist2 = np.sum((x - centers[i]) ** 2, axis=1)
-        dist2 = np.minimum(dist2, new_dist2)
-    return centers
-
-
-def _kmeans_assign(x: np.ndarray, centers: np.ndarray, chunk: int = 4096) -> np.ndarray:
-    n = x.shape[0]
-    labels = np.empty((n,), dtype=np.int64)
-    for s in range(0, n, chunk):
-        e = min(n, s + chunk)
-        d2 = np.sum((x[s:e, None, :] - centers[None, :, :]) ** 2, axis=2)
-        labels[s:e] = np.argmin(d2, axis=1).astype(np.int64)
-    return labels
-
-
-def _run_kmeans(x: np.ndarray, k: int, seed: int, iters: int = 40) -> np.ndarray:
-    n = x.shape[0]
-    if n == 0:
-        return np.zeros((0,), dtype=np.int64)
-    if k <= 1 or n == 1:
-        return np.zeros((n,), dtype=np.int64)
-
-    rng = np.random.default_rng(int(seed))
-    centers = _kmeans_pp_init(x, k, rng)
-    labels = np.zeros((n,), dtype=np.int64)
-    for _ in range(max(1, int(iters))):
-        new_labels = _kmeans_assign(x, centers)
-        if np.array_equal(new_labels, labels):
-            break
-        labels = new_labels
-        for j in range(k):
-            idx = np.nonzero(labels == j)[0]
-            if idx.size == 0:
-                centers[j] = x[int(rng.integers(0, n))]
-            else:
-                centers[j] = np.mean(x[idx], axis=0)
-    return labels.astype(np.int64, copy=False)
-
-
-def _build_spatial_adj(coords_xy: np.ndarray, knn_k: int) -> list[list[int]]:
-    n = int(coords_xy.shape[0])
-    if n == 0:
-        return []
-    k = max(1, min(int(knn_k), n - 1)) if n > 1 else 1
-    if n == 1:
-        return [[]]
-    tree = cKDTree(coords_xy)
-    _, nbrs = tree.query(coords_xy, k=k + 1)
-    if nbrs.ndim == 1:
-        nbrs = nbrs[:, None]
-    adj = [[] for _ in range(n)]
-    for i in range(n):
-        for j in np.asarray(nbrs[i]).tolist():
-            j = int(j)
-            if j == i or j < 0 or j >= n:
-                continue
-            adj[i].append(j)
-            adj[j].append(i)
-    for i in range(n):
-        if adj[i]:
-            adj[i] = sorted(set(adj[i]))
-    return adj
-
-
-def _spatial_majority_smooth(labels: np.ndarray, adj: list[list[int]], iters: int = 2) -> np.ndarray:
-    out = labels.astype(np.int64, copy=True)
-    if out.size == 0:
-        return out
-    for _ in range(max(0, int(iters))):
-        changed = False
-        new_labels = out.copy()
-        for i, nbrs in enumerate(adj):
-            if not nbrs:
-                continue
-            vals = out[np.asarray(nbrs, dtype=np.int64)]
-            uniq, cnt = np.unique(vals, return_counts=True)
-            best_idx = int(np.argmax(cnt))
-            if cnt[best_idx] > max(1, len(nbrs) // 2) and uniq[best_idx] != out[i]:
-                new_labels[i] = uniq[best_idx]
-                changed = True
-        out = new_labels
-        if not changed:
-            break
-    return out
-
-
-def _split_by_connectivity(labels: np.ndarray, adj: list[list[int]]) -> np.ndarray:
-    n = int(labels.shape[0])
-    if n == 0:
-        return labels.astype(np.int64, copy=True)
-    new_labels = np.full((n,), -1, dtype=np.int64)
-    next_id = 0
-    for old in np.unique(labels):
-        members = np.nonzero(labels == old)[0]
-        member_set = set(int(x) for x in members.tolist())
-        seen: set[int] = set()
-        for start in members.tolist():
-            if int(start) in seen:
-                continue
-            stack = [int(start)]
-            comp: list[int] = []
-            seen.add(int(start))
-            while stack:
-                cur = stack.pop()
-                comp.append(cur)
-                for nb in adj[cur]:
-                    nb = int(nb)
-                    if nb in member_set and nb not in seen:
-                        seen.add(nb)
-                        stack.append(nb)
-            new_labels[np.asarray(comp, dtype=np.int64)] = next_id
-            next_id += 1
-    return new_labels
-
-
-def _remap_labels_contiguous(labels: np.ndarray) -> np.ndarray:
-    uniq = np.unique(labels).astype(np.int64)
-    out = np.empty_like(labels, dtype=np.int64)
-    for new_id, old_id in enumerate(uniq):
-        out[labels == old_id] = int(new_id)
-    return out
-
-
 def _cluster_cells_for_virtual_nodes(
     coords_np: np.ndarray,
     expr_log: np.ndarray,
     *,
     target_cells_per_cluster: int,
+    local_radius_px: float,
     seed: int = 7,
 ) -> np.ndarray:
-    n = int(coords_np.shape[0])
-    if n == 0:
-        return np.zeros((0,), dtype=np.int64)
-    target = max(1, int(target_cells_per_cluster))
-    k = int(math.ceil(float(n) / float(target)))
-    k = max(1, min(k, n))
+    """Group cells by spatial proximity and expression, retaining connected components."""
+    n = len(coords_np)
+    target = int(target_cells_per_cluster)
+    if target == 1 or n < 2:
+        return np.arange(n)
+    k = math.ceil(n / target)
 
-    coords_feat = _standardize_features(coords_np.astype(np.float32, copy=False))
-    expr_proj = _pca_project(expr_log.astype(np.float32, copy=False), out_dim=8)
-    expr_feat = (
-        _standardize_features(expr_proj) if expr_proj.shape[1] > 0 else np.zeros((n, 0), dtype=np.float32)
-    )
-    joint = np.concatenate([coords_feat, 0.7 * expr_feat], axis=1) if expr_feat.shape[1] > 0 else coords_feat
+    # Express spatial distances in units of a typical group's linear extent.
+    # With k groups in a section, this extent scales as 1 / sqrt(k).
+    xy = _standardize_features(coords_np) * math.sqrt(k)
+    pcs = _expression_pcs(expr_log, n_components=8, seed=seed)
+    joint = np.column_stack((xy, 0.7 * _standardize_features(pcs)))
 
-    labels = _run_kmeans(joint, k=k, seed=int(seed), iters=50)
-    adj = _build_spatial_adj(coords_np.astype(np.float32, copy=False), knn_k=min(max(6, target), 20))
-    labels = _spatial_majority_smooth(labels, adj, iters=2)
-    labels = _split_by_connectivity(labels, adj)
-    labels = _remap_labels_contiguous(labels)
-    return labels.astype(np.int64, copy=False)
+    # Lloyd updates without an N x k distance matrix or repeated scans per group.
+    rng = np.random.default_rng(seed)
+    centers = joint[rng.choice(n, size=k, replace=False)]
+    labels = np.full(n, -1, dtype=np.int64)
+    for _ in range(50):
+        assigned = cKDTree(centers).query(joint)[1]
+        if np.array_equal(labels, assigned):
+            break
+        labels = assigned
+        size = np.bincount(labels, minlength=k)
+        sums = np.column_stack([np.bincount(labels, weights=v, minlength=k) for v in joint.T])
+        centers = sums / np.maximum(size, 1)[:, None]
+        empty = size == 0
+        if empty.any():
+            centers[empty] = joint[rng.choice(n, size=empty.sum(), replace=False)]
+
+    # Count each neighbour once in the undirected graph, including mutual links.
+    degree = min(n - 1, min(max(6, target), 20))
+    # Do not join isolated groups across gaps wider than the local H&E radius.
+    neighbours = cKDTree(coords_np).query(
+        coords_np, k=degree + 1, distance_upper_bound=local_radius_px
+    )[1]
+    rows, slots = np.nonzero((neighbours < n) & (neighbours != np.arange(n)[:, None]))
+    cols = neighbours[rows, slots]
+    adj = sparse.csr_matrix((np.ones(len(rows), dtype=np.int32), (rows, cols)), shape=(n, n))
+    adj = adj.maximum(adj.T)
+    rows, cols = adj.nonzero()
+    threshold = np.maximum(1, np.diff(adj.indptr) // 2)
+    for _ in range(2):
+        votes = sparse.csr_matrix((adj.data, (rows, labels[cols])), shape=(n, k)).tocoo()
+        majority = votes.data > threshold[votes.row]
+        labels[votes.row[majority]] = votes.col[majority]
+
+    same = labels[rows] == labels[cols]
+    links = sparse.csr_matrix((adj.data[same], (rows[same], cols[same])), shape=(n, n))
+    return sparse.csgraph.connected_components(links, directed=False)[1]
 
 
-def _estimate_base_cell_radius(mask: np.ndarray) -> float:
-    flat = np.asarray(mask).reshape(-1)
-    if flat.size == 0:
-        return 6.0
-    labels, counts = np.unique(flat, return_counts=True)
-    areas = counts[labels > 0]
-    if areas.size == 0:
-        return 6.0
-    median_area = float(np.median(areas))
-    return float(max(3.0, np.sqrt(median_area / (np.pi + 1e-12))))
-
-
-def _build_virtual_mask(
-    mask_shape: tuple[int, int], centers_xy: np.ndarray, cluster_sizes: np.ndarray, base_radius: float
-) -> np.ndarray:
-    h, w = int(mask_shape[0]), int(mask_shape[1])
-    out = np.zeros((h, w), dtype=np.int32)
-    best = np.full((h, w), np.inf, dtype=np.float32)
-    for idx, (xy, csz) in enumerate(zip(centers_xy, cluster_sizes), start=1):
-        cx = float(xy[0])
-        cy = float(xy[1])
-        radius = float(base_radius * np.sqrt(max(1.0, float(csz))) * 0.85)
-        radius = float(np.clip(radius, base_radius * 0.7, base_radius * 4.5))
-        x0 = max(0, int(np.floor(cx - radius)))
-        x1 = min(w, int(np.ceil(cx + radius + 1)))
-        y0 = max(0, int(np.floor(cy - radius)))
-        y1 = min(h, int(np.ceil(cy + radius + 1)))
-        if x0 >= x1 or y0 >= y1:
-            continue
-        yy, xx = np.ogrid[y0:y1, x0:x1]
-        d2 = (xx - cx) ** 2 + (yy - cy) ** 2
-        keep = d2 <= (radius**2)
-        patch_best = best[y0:y1, x0:x1]
-        patch_out = out[y0:y1, x0:x1]
-        update = keep & (d2 < patch_best)
-        patch_best[update] = d2[update].astype(np.float32, copy=False)
-        patch_out[update] = int(idx)
-    return out
+def _meta_cell_mask(mask: np.ndarray, mask_ids: list[int], labels: np.ndarray) -> np.ndarray:
+    """Relabel member pixels so local masking excludes the actual receiver group."""
+    if mask.dtype.kind == "f" and np.isfinite(mask).all() and (mask == np.floor(mask)).all():
+        mask = mask.astype(np.int64)
+    if mask.dtype.kind not in "iu" or mask.min() < 0:
+        raise ValueError("The instance mask must contain nonnegative integer labels.")
+    if max(mask_ids) > np.iinfo(mask.dtype).max:
+        raise ValueError("A cell label exceeds the range of the instance mask.")
+    # map_array needs a writable input buffer on some scikit-image versions.
+    if not mask.flags.writeable:
+        mask = mask.copy()
+    return map_array(mask, np.asarray(mask_ids, dtype=mask.dtype), (labels + 1).astype(np.int32))
 
 
 def _aggregate_cells(
-    cells: _Cells, expr_log: np.ndarray, mask: np.ndarray, cells_per_virtual_cell: int
+    cells: _Cells,
+    expr_log: np.ndarray,
+    mask: np.ndarray,
+    cells_per_virtual_cell: int,
+    local_radius_px: float,
 ) -> tuple[_Cells, np.ndarray, dict]:
     """Form virtual cells in memory so input folders remain read-only."""
     coords_np, expr_raw = cells.coordinates, cells.expression
@@ -907,23 +772,26 @@ def _aggregate_cells(
         coords_np=coords_np,
         expr_log=expr_log,
         target_cells_per_cluster=int(cells_per_virtual_cell),
+        local_radius_px=local_radius_px,
         seed=7,
     )
-    labels = _remap_labels_contiguous(labels)
     num_virtual = int(labels.max()) + 1 if labels.size else 0
 
     cluster_sizes = np.bincount(labels, minlength=num_virtual).astype(np.int64)
     coords_virtual = np.zeros((num_virtual, 2), dtype=np.float32)
     expr_virtual = np.zeros((num_virtual, expr_raw.shape[1]), dtype=np.float32)
-    member_ids: list[str] = []
+    groups = np.split(np.argsort(labels, kind="stable"), np.cumsum(cluster_sizes)[:-1])
+    types = np.asarray(cell_types, dtype=object) if cell_types is not None else None
     majority_types: list[str] = []
-    for k in range(num_virtual):
-        idx = np.nonzero(labels == k)[0]
-        coords_virtual[k] = np.mean(coords_np[idx], axis=0).astype(np.float32, copy=False)
+    for k, idx in enumerate(groups):
+        xy = coords_np[idx]
+        center = xy.mean(axis=0)
+        # A centroid in a tissue gap can put every member outside its local crop.
+        offset = np.max(np.abs(xy - center), axis=1)
+        coords_virtual[k] = center if offset.min() < local_radius_px else xy[offset.argmin()]
         expr_virtual[k] = np.mean(expr_raw[idx], axis=0).astype(np.float32, copy=False)
-        member_ids.append("|".join([str(cell_ids[i]) for i in idx.tolist()]))
-        if cell_types is not None and len(cell_types) == len(cell_ids):
-            vals, cnt = np.unique(np.asarray(cell_types, dtype=object)[idx], return_counts=True)
+        if types is not None:
+            vals, cnt = np.unique(types[idx], return_counts=True)
             majority_types.append(str(vals[int(np.argmax(cnt))]))
         else:
             majority_types.append("")
@@ -937,9 +805,7 @@ def _aggregate_cells(
         ids,
         majority_types if any(majority_types) else None,
     )
-    virtual_mask = _build_virtual_mask(
-        mask.shape, coords_virtual, cluster_sizes, base_radius=_estimate_base_cell_radius(mask)
-    )
+    virtual_mask = _meta_cell_mask(mask, cells.mask_ids, labels)
     return (
         aggregate,
         virtual_mask,
@@ -947,7 +813,8 @@ def _aggregate_cells(
             "num_original_cells": len(cell_ids),
             "num_virtual_cells": num_virtual,
             "cells_per_virtual_cell": cells_per_virtual_cell,
-            "member_ids": member_ids,
+            "cell_id": cell_ids,
+            "meta_cell_id": labels + 1,
         },
     )
 
@@ -971,6 +838,7 @@ class CCCGraphDataset(Dataset):
         device: str | None = None,
         cell_aggregation_enabled: bool = False,
         cells_per_virtual_cell: int = 10,
+        local_um: float = 250.0,
     ) -> None:
         super().__init__()
         self.root_dir = Path(root_dir)
@@ -1003,6 +871,7 @@ class CCCGraphDataset(Dataset):
         self.device = device
         self.cell_aggregation_enabled = bool(cell_aggregation_enabled)
         self.cells_per_virtual_cell = max(1, int(cells_per_virtual_cell))
+        self.local_radius_px = local_um / (2 * self.mpp)
 
         # A root can contain multiple samples or be a sample directory itself.
         self.sample_dirs: list[Path] = []
@@ -1083,7 +952,8 @@ class CCCGraphDataset(Dataset):
                 raise FileNotFoundError(
                     f"Provide adata.uns['instance_mask'] or a mask.npy file in {sample_dir}."
                 )
-            raw_mask = np.load(mask_path, mmap_mode="r" if self.mmap_he else None)
+            mode = "c" if self.cell_aggregation_enabled else "r"
+            raw_mask = np.load(mask_path, mmap_mode=mode if self.mmap_he else None)
         if he.shape[:2] != raw_mask.shape:
             raise ValueError("The 2D instance mask must match the height and width of HE.npy.")
         height, width = he.shape[:2]
@@ -1097,12 +967,12 @@ class CCCGraphDataset(Dataset):
         else:
             expr_log = np.log1p(cells.expression)
             if self.quantile_norm:
-                expr_log = _quantile_normalize_rows(expr_log)
+                expr_log = _quantile_normalize_rows(expr_log, inplace=self.cell_aggregation_enabled)
 
         mask = raw_mask
         if self.cell_aggregation_enabled:
             cells, mask, virtual_info = _aggregate_cells(
-                cells, expr_log, raw_mask, self.cells_per_virtual_cell
+                cells, expr_log, raw_mask, self.cells_per_virtual_cell, self.local_radius_px
             )
             expr_log = np.log1p(cells.expression)
             if self.quantile_norm:

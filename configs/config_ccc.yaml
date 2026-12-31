@@ -11,6 +11,10 @@ dataset:
   neighborhood_um: 300.0
   active_percentile: 98
 
+cell_aggregation:
+  enabled: false           # Enable meta-cell analysis for large tissue sections.
+  cells_per_virtual_cell: 10  # Target number of cells per meta-cell.
+
 histology:
   finetune_encoder: false  # Fine-tuning also refreshes all three CMI terms.
 

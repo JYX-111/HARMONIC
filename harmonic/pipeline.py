@@ -57,6 +57,11 @@ def ensure_dir(p: str | Path) -> Path:
     return p
 
 
+def _sample_output_dir(cfg: dict, sample_id: str) -> Path:
+    root = Path(cfg["output"]["out_dir"]) / sample_id
+    return ensure_dir(root / "meta_cells" if cfg["cell_aggregation"]["enabled"] else root)
+
+
 def stable_hash_obj(obj: Any) -> str:
     payload = json.dumps(obj, sort_keys=True, default=str, ensure_ascii=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
@@ -380,6 +385,7 @@ def build_graph_and_features(
         device=None,
         cell_aggregation_enabled=bool(cfg.get("cell_aggregation", {}).get("enabled", False)),
         cells_per_virtual_cell=int(cfg.get("cell_aggregation", {}).get("cells_per_virtual_cell", 10)),
+        local_um=cfg["histology"]["local_um"],
     )
 
     if volume_3d:
@@ -451,7 +457,7 @@ def build_graph_and_features(
 
     sample["morph_feature_names"] = morph_names
     if bool(cfg.get("output", {}).get("save_full_outputs", True)):
-        out_base = ensure_dir(Path(cfg["output"]["out_dir"]) / sample_id)
+        out_base = _sample_output_dir(cfg, sample_id)
         (out_base / "morph_feature_names.txt").write_text("\n".join(morph_names), encoding="utf-8")
 
     ccfg = cfg["cmi"]
@@ -1165,7 +1171,7 @@ def run_pipeline_for_sample(
     dist = ea_np[:, 0]
     coexpr = ea_np[:, 1]
 
-    out_base = ensure_dir(Path(cfg["output"]["out_dir"]) / sample_id)
+    out_base = _sample_output_dir(cfg, sample_id)
     if save_full_outputs:
         export_cfg = config_for_export(cfg)
         (out_base / "runs").mkdir(parents=True, exist_ok=True)
@@ -1305,6 +1311,20 @@ def run_pipeline_for_sample(
         out_base,
         tag="_all",
     )
+
+    if sample.get("is_virtual_cells"):
+        membership = []
+        sources = (("virtual_cell_info_current", 0), ("virtual_cell_info_next", 1))
+        if "virtual_cell_info" in sample:
+            sources = (("virtual_cell_info", None),)
+        for key, offset in sources:
+            if key in sample:
+                info = sample[key]
+                members = pd.DataFrame({name: info[name] for name in ("cell_id", "meta_cell_id")})
+                if offset is not None:
+                    members["slice_offset"] = offset
+                membership.append(members)
+        pd.concat(membership, ignore_index=True).to_csv(out_base / "meta_cell_membership.csv", index=False)
 
     print("\n[done]")
     print("out_dir:", str(out_base))

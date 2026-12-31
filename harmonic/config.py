@@ -175,6 +175,9 @@ def load_config(path: str | Path) -> dict:
         raise ValueError('Use a quoted directory name for dataset.sample_id, for example "2_3".')
     if dataset["mpp"] <= 0 or dataset["neighborhood_um"] <= 0:
         raise ValueError("dataset.mpp and dataset.neighborhood_um must be positive.")
+    size = cfg["cell_aggregation"]["cells_per_virtual_cell"]
+    if type(size) is not int or size < 1:
+        raise ValueError("cell_aggregation.cells_per_virtual_cell must be a positive integer.")
     if not 0 < cfg["histology"]["local_um"] <= cfg["histology"]["global_um"]:
         raise ValueError("The H&E windows must satisfy 0 < local_um <= global_um.")
 
